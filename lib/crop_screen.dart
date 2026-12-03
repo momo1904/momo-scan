@@ -150,64 +150,80 @@ class _CropScreenState extends State<CropScreen> {
       body: Column(
         children: [
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final boxSize = constraints.biggest;
-                  final imageRect = _computeImageRect(boxSize);
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onPanStart: (d) => _onPanStart(d, imageRect),
-                    onPanUpdate: (d) => _onPanUpdate(d, imageRect),
-                    onPanEnd: _onPanEnd,
-                    child: Stack(
-                      children: [
-                        Positioned.fromRect(
-                          rect: imageRect,
-                          child: Image.memory(
-                            widget.imageBytes,
-                            fit: BoxFit.fill,
-                          ),
-                        ),
-                        Positioned.fill(
-                          child: CustomPaint(
-                            painter: _CropOverlayPainter(
-                              corners: _corners,
-                              imageRect: imageRect,
-                              activeCorner: _activeCorner,
-                              accentColor: accent,
+            child: LayoutBuilder(
+              builder: (context, outerConstraints) {
+                final pad = outerConstraints.maxHeight < 480 ? 12.0 : 20.0;
+                return Padding(
+                  padding: EdgeInsets.all(pad),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final boxSize = constraints.biggest;
+                      final imageRect = _computeImageRect(boxSize);
+                      return GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onPanStart: (d) => _onPanStart(d, imageRect),
+                        onPanUpdate: (d) => _onPanUpdate(d, imageRect),
+                        onPanEnd: _onPanEnd,
+                        child: Stack(
+                          children: [
+                            Positioned.fromRect(
+                              rect: imageRect,
+                              child: Image.memory(
+                                widget.imageBytes,
+                                fit: BoxFit.fill,
+                              ),
                             ),
-                          ),
+                            Positioned.fill(
+                              child: CustomPaint(
+                                painter: _CropOverlayPainter(
+                                  corners: _corners,
+                                  imageRect: imageRect,
+                                  activeCorner: _activeCorner,
+                                  accentColor: accent,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  );
-                },
-              ),
+                      );
+                    },
+                  ),
+                );
+              },
             ),
           ),
           SafeArea(
+            top: false,
             child: Container(
               color: Theme.of(context).colorScheme.surface,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Row(
                 children: [
-                  TextButton.icon(
-                    onPressed: _detecting ? null : _autoDetect,
-                    icon: _detecting
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.auto_fix_high),
-                    label: const Text('Auto'),
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: _detecting ? null : _autoDetect,
+                      icon: _detecting
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.auto_fix_high),
+                      label: const Text(
+                        'Auto',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
-                  TextButton.icon(
-                    onPressed: _detecting ? null : _resetFull,
-                    icon: const Icon(Icons.crop_free),
-                    label: const Text('Full'),
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: _detecting ? null : _resetFull,
+                      icon: const Icon(Icons.crop_free),
+                      label: const Text(
+                        'Full',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                   ),
                   const Spacer(),
                   FilledButton.icon(

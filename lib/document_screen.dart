@@ -92,8 +92,9 @@ class _DocumentScreenState extends State<DocumentScreen> {
 
     final chosen = await showModalBottomSheet<PdfQuality>(
       context: context,
+      isScrollControlled: true,
       builder: (sheetContext) => SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -271,11 +272,6 @@ class _DocumentScreenState extends State<DocumentScreen> {
         title: Text(_name, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
-            onPressed: _rename,
-            icon: const Icon(Icons.edit_outlined),
-            tooltip: 'Rename',
-          ),
-          IconButton(
             onPressed: _shareBusy ? null : _sharePdf,
             icon: _shareBusy
                 ? const SizedBox(
@@ -297,10 +293,33 @@ class _DocumentScreenState extends State<DocumentScreen> {
                 : const Icon(Icons.text_snippet_outlined),
             tooltip: 'Extract text (OCR)',
           ),
-          IconButton(
-            onPressed: _delete,
-            icon: const Icon(Icons.delete_outline),
-            tooltip: 'Delete',
+          PopupMenuButton<String>(
+            tooltip: 'Document options',
+            onSelected: (value) {
+              if (value == 'rename') {
+                _rename();
+              } else if (value == 'delete') {
+                _delete();
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'rename',
+                child: ListTile(
+                  leading: Icon(Icons.edit_outlined),
+                  title: Text('Rename'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+              PopupMenuItem(
+                value: 'delete',
+                child: ListTile(
+                  leading: Icon(Icons.delete_outline),
+                  title: Text('Delete'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -326,6 +345,7 @@ class _DocumentScreenState extends State<DocumentScreen> {
             ),
           ),
           SafeArea(
+            top: false,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: Text('Page ${_current + 1} of ${doc.pageCount}'),

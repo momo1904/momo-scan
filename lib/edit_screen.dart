@@ -17,7 +17,7 @@ class _WorkingPage {
   final int previewWidth;
   final int previewHeight;
 
-  int quarterTurns;
+  int quarterTurns = 0;
   CropQuad cropQuad;
   PageFilter filter;
   Uint8List renderedPreviewBytes;
@@ -29,7 +29,6 @@ class _WorkingPage {
     required this.previewWidth,
     required this.previewHeight,
     required this.renderedPreviewBytes,
-    this.quarterTurns = 0,
     this.cropQuad = CropQuad.full,
     this.filter = PageFilter.blackAndWhite,
     this.autoCropped = false,
@@ -257,23 +256,10 @@ class _EditScreenState extends State<EditScreen> {
         title: Text(
           _pages.isEmpty
               ? 'Edit page'
-              : 'Page ${_current + 1} of ${_pages.length}',
+              : 'Page ${_current + 1} / ${_pages.length}',
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          IconButton(
-            onPressed: _busy || _pages.isEmpty || _current == 0
-                ? null
-                : () => _movePage(-1),
-            icon: const Icon(Icons.arrow_back),
-            tooltip: 'Move page earlier',
-          ),
-          IconButton(
-            onPressed: _busy || _pages.isEmpty || _current >= _pages.length - 1
-                ? null
-                : () => _movePage(1),
-            icon: const Icon(Icons.arrow_forward),
-            tooltip: 'Move page later',
-          ),
           IconButton(
             onPressed: _busy || _pages.isEmpty ? null : _openCrop,
             icon: const Icon(Icons.crop),
@@ -285,21 +271,61 @@ class _EditScreenState extends State<EditScreen> {
             tooltip: 'Rotate',
           ),
           if (_pages.length > 1)
-            IconButton(
-              onPressed: _busy ? null : _deletePage,
-              icon: const Icon(Icons.delete_outline),
-              tooltip: 'Remove page',
+            PopupMenuButton<String>(
+              enabled: !_busy,
+              tooltip: 'Page options',
+              onSelected: (value) {
+                switch (value) {
+                  case 'prev':
+                    _movePage(-1);
+                  case 'next':
+                    _movePage(1);
+                  case 'delete':
+                    _deletePage();
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem(
+                  value: 'prev',
+                  enabled: _current > 0,
+                  child: const ListTile(
+                    leading: Icon(Icons.arrow_back),
+                    title: Text('Move earlier'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'next',
+                  enabled: _current < _pages.length - 1,
+                  child: const ListTile(
+                    leading: Icon(Icons.arrow_forward),
+                    title: Text('Move later'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    leading: Icon(Icons.delete_outline),
+                    title: Text('Remove page'),
+                    contentPadding: EdgeInsets.zero,
+                  ),
+                ),
+              ],
             ),
         ],
       ),
       body: _pages.isEmpty
           ? const Center(child: CircularProgressIndicator())
-          : Column(
-              children: [
-                Expanded(
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final isCompactLandscape =
+                    constraints.maxWidth > constraints.maxHeight &&
+                    constraints.maxHeight < 520;
+                final previewPane = Expanded(
                   child: Container(
                     color: Colors.black12,
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.all(isCompactLandscape ? 8 : 12),
                     child: Stack(
                       alignment: Alignment.center,
                       children: [
@@ -334,44 +360,66 @@ class _EditScreenState extends State<EditScreen> {
                       ],
                     ),
                   ),
-                ),
-                if (_pages.length > 1)
-                  SizedBox(
-                    height: 72,
-                    child: ListView.separated(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      itemCount: _pages.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
-                      itemBuilder: (context, i) => GestureDetector(
-                        onTap: _busy ? null : () => setState(() => _current = i),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: i == _current
-                                  ? Theme.of(context).colorScheme.primary
-                                  : Colors.transparent,
-                              width: 2,
+                );
+
+                final thumbnails = _pages.length > 1
+                    ? SizedBox(
+                        height: 68,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          itemCount: _pages.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (context, i) => GestureDetector(
+                            onTap: _busy
+                                ? null
+                                : () => setState(() => _current = i),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: i == _current
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Colors.transparent,
+                                  width: 2,
+                                ),
+                              ),
+                              child: Image.memory(
+                                _pages[i].renderedPreviewBytes,
+                                width: 42,
+                                height: 54,
+                                fit: BoxFit.cover,
+                              ),
                             ),
                           ),
-                          child: Image.memory(
-                            _pages[i].renderedPreviewBytes,
-                            width: 44,
-                            height: 56,
-                            fit: BoxFit.cover,
-                          ),
                         ),
-                      ),
-                    ),
-                  ),
-                SafeArea(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SingleChildScrollView(
+                      )
+                    : const SizedBox.shrink();
+
+                final filterChips = isCompactLandscape
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: PageFilter.values
+                              .map(
+                                (f) => ChoiceChip(
+                                  label: Text(f.label),
+                                  selected: _page.filter == f,
+                                  onSelected:
+                                      _busy ? null : (_) => _applyFilter(f),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      )
+                    : SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -385,41 +433,94 @@ class _EditScreenState extends State<EditScreen> {
                                   child: ChoiceChip(
                                     label: Text(f.label),
                                     selected: _page.filter == f,
-                                    onSelected: _busy
-                                        ? null
-                                        : (_) => _applyFilter(f),
+                                    onSelected:
+                                        _busy ? null : (_) => _applyFilter(f),
                                   ),
                                 ),
                               )
                               .toList(),
                         ),
+                      );
+
+                final actionRow = Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _busy ? null : _addPage,
+                          icon: const Icon(Icons.add_a_photo_outlined),
+                          label: const Text(
+                            'Add page',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _busy ? null : _addPage,
-                                icon: const Icon(Icons.add_a_photo_outlined),
-                                label: const Text('Add page'),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: FilledButton.icon(
-                                onPressed: _busy ? null : _done,
-                                icon: const Icon(Icons.check),
-                                label: const Text('Done'),
-                              ),
-                            ),
-                          ],
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: _busy ? null : _done,
+                          icon: const Icon(Icons.check),
+                          label: const Text(
+                            'Done',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
                     ],
                   ),
-                ),
-              ],
+                );
+
+                if (isCompactLandscape) {
+                  return Row(
+                    children: [
+                      previewPane,
+                      SafeArea(
+                        left: false,
+                        top: false,
+                        child: SizedBox(
+                          width: (constraints.maxWidth * 0.42).clamp(240.0, 340.0),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                thumbnails,
+                                filterChips,
+                                const SizedBox(height: 8),
+                                actionRow,
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                }
+
+                return Column(
+                  children: [
+                    previewPane,
+                    Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 720),
+                        child: SafeArea(
+                          top: false,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              thumbnails,
+                              filterChips,
+                              actionRow,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
     );
   }

@@ -141,16 +141,21 @@ class PreparedPage {
 
 /// Image processing helpers built on the `image` package.
 class ImageTools {
-  /// Decodes [rawBytes], bakes EXIF orientation once, builds a fast preview
-  /// buffer capped at [previewMaxDimension], and attempts document quad detection.
+  /// Decodes [rawBytes], bakes EXIF orientation once, caps full-res memory
+  /// safely for low-RAM devices at [originalMaxDimension], builds a fast
+  /// preview buffer capped at [previewMaxDimension], and detects document quad.
   static PreparedPage? preparePage(
     Uint8List rawBytes, {
+    int originalMaxDimension = 2800,
     int previewMaxDimension = 1280,
   }) {
     final decoded = img.decodeImage(rawBytes);
     if (decoded == null) return null;
 
-    final oriented = img.bakeOrientation(decoded);
+    final oriented = _resizeMaxDim(
+      img.bakeOrientation(decoded),
+      originalMaxDimension,
+    );
     final originalBytes = Uint8List.fromList(
       img.encodeJpg(oriented, quality: 92),
     );
@@ -787,10 +792,10 @@ class ImageTools {
     final x3 = quad.bottomLeft.x * maxX;
     final y3 = quad.bottomLeft.y * maxY;
 
-    final topW = math.hypot(x1 - x0, y1 - y0);
-    final botW = math.hypot(x2 - x3, y2 - y3);
-    final leftH = math.hypot(x3 - x0, y3 - y0);
-    final rightH = math.hypot(x2 - x1, y2 - y1);
+    final topW = _hypot(x1 - x0, y1 - y0);
+    final botW = _hypot(x2 - x3, y2 - y3);
+    final leftH = _hypot(x3 - x0, y3 - y0);
+    final rightH = _hypot(x2 - x1, y2 - y1);
 
     var dstW = math.max(16, math.max(topW, botW).round());
     var dstH = math.max(16, math.max(leftH, rightH).round());
@@ -1050,8 +1055,8 @@ class ImageTools {
       final v1y = prev.y - curr.y;
       final v2x = next.x - curr.x;
       final v2y = next.y - curr.y;
-      final len1 = math.hypot(v1x, v1y);
-      final len2 = math.hypot(v2x, v2y);
+      final len1 = _hypot(v1x, v1y);
+      final len2 = _hypot(v2x, v2y);
       if (len1 < w * 0.12 && len1 < h * 0.12) return false;
       if (len2 < w * 0.12 && len2 < h * 0.12) return false;
       final cosAng = ((v1x * v2x + v1y * v2y) / (len1 * len2)).clamp(-1.0, 1.0);
@@ -1060,6 +1065,8 @@ class ImageTools {
     }
     return true;
   }
+
+  static double _hypot(double dx, double dy) => math.sqrt(dx * dx + dy * dy);
 }
 
 /// Builds a multi-page PDF (A4, one page image per PDF page).

@@ -202,7 +202,7 @@ class _CameraScreenState extends State<CameraScreen> {
   Widget _buildBody() {
     if (_error != null) {
       return Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -224,87 +224,113 @@ class _CameraScreenState extends State<CameraScreen> {
     if (!_ready || _controller == null) {
       return const Center(child: CircularProgressIndicator());
     }
-    return Column(
-      children: [
-        Expanded(
-          child: Center(
-            child: Builder(
-              builder: (previewContext) => GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: (details) => _onPreviewTap(details, previewContext),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    CameraPreview(_controller!),
-                    if (_focusRingPosition != null)
-                      Positioned(
-                        left: _focusRingPosition!.dx - 28,
-                        top: _focusRingPosition!.dy - 28,
-                        child: IgnorePointer(
-                          child: Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.amberAccent,
-                                width: 2,
-                              ),
-                            ),
+
+    final preview = Expanded(
+      child: Center(
+        child: Builder(
+          builder: (previewContext) => GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapDown: (details) => _onPreviewTap(details, previewContext),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                CameraPreview(_controller!),
+                if (_focusRingPosition != null)
+                  Positioned(
+                    left: _focusRingPosition!.dx - 28,
+                    top: _focusRingPosition!.dy - 28,
+                    child: IgnorePointer(
+                      child: Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.amberAccent,
+                            width: 2,
                           ),
                         ),
                       ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-        SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 20),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                IconButton(
-                  onPressed: _busy ? null : _pickFromGallery,
-                  icon: const Icon(Icons.photo_library_outlined, size: 32),
-                  tooltip: 'Pick from gallery',
-                ),
-                FilledButton(
-                  onPressed: _busy ? null : _capture,
-                  style: FilledButton.styleFrom(
-                    shape: const CircleBorder(),
-                    padding: const EdgeInsets.all(22),
+                    ),
                   ),
-                  child: _busy
-                      ? const SizedBox(
-                          width: 28,
-                          height: 28,
-                          child: CircularProgressIndicator(
-                            color: Colors.white,
-                            strokeWidth: 3,
-                          ),
-                        )
-                      : const Icon(Icons.camera_alt, size: 28),
-                ),
-                IconButton(
-                  onPressed: (!_flashSupported || _busy) ? null : _cycleFlash,
-                  icon: Icon(
-                    _flashSupported
-                        ? _flashIcon(_flashMode)
-                        : Icons.flash_off,
-                    size: 30,
-                  ),
-                  tooltip: _flashSupported
-                      ? 'Flash: ${_flashLabel(_flashMode)}'
-                      : 'Flash not available',
-                ),
               ],
             ),
           ),
         ),
-      ],
+      ),
+    );
+
+    final galleryBtn = IconButton(
+      onPressed: _busy ? null : _pickFromGallery,
+      icon: const Icon(Icons.photo_library_outlined, size: 30),
+      tooltip: 'Pick from gallery',
+    );
+    final shutterBtn = FilledButton(
+      onPressed: _busy ? null : _capture,
+      style: FilledButton.styleFrom(
+        shape: const CircleBorder(),
+        padding: const EdgeInsets.all(20),
+      ),
+      child: _busy
+          ? const SizedBox(
+              width: 28,
+              height: 28,
+              child: CircularProgressIndicator(
+                color: Colors.white,
+                strokeWidth: 3,
+              ),
+            )
+          : const Icon(Icons.camera_alt, size: 28),
+    );
+    final flashBtn = IconButton(
+      onPressed: (!_flashSupported || _busy) ? null : _cycleFlash,
+      icon: Icon(
+        _flashSupported ? _flashIcon(_flashMode) : Icons.flash_off,
+        size: 28,
+      ),
+      tooltip: _flashSupported
+          ? 'Flash: ${_flashLabel(_flashMode)}'
+          : 'Flash not available',
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompactLandscape =
+            constraints.maxWidth > constraints.maxHeight &&
+            constraints.maxHeight < 520;
+        if (isCompactLandscape) {
+          return Row(
+            children: [
+              preview,
+              SafeArea(
+                left: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    children: [flashBtn, shutterBtn, galleryBtn],
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+        return Column(
+          children: [
+            preview,
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [galleryBtn, shutterBtn, flashBtn],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

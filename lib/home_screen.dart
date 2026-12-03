@@ -214,14 +214,17 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
         ],
       ),
-      body: Column(
-        children: [
-          Expanded(child: _buildBody()),
-          // Placeholder space reserved for a future ads banner (~50dp).
-          // No ads SDK is integrated yet; ads can slot in here later
-          // without redesigning the layout.
-          const SizedBox(height: 50),
-        ],
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Expanded(child: _buildBody()),
+            // Placeholder space reserved for a future ads banner (~50dp).
+            // No ads SDK is integrated yet; ads can slot in here later
+            // without redesigning the layout.
+            const SizedBox(height: 50),
+          ],
+        ),
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _saving ? null : _startScan,
@@ -246,8 +249,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (_docs.isEmpty) {
       return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -260,6 +263,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Text(
                 'No documents yet',
                 style: Theme.of(context).textTheme.titleLarge,
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
               const Text(
@@ -277,25 +281,32 @@ class _HomeScreenState extends State<HomeScreen> {
       return const Center(child: Text('No matching documents.'));
     }
 
-    return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-      itemCount: visible.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, i) {
-        final doc = visible[i];
-        return Card(
-          child: ListTile(
-            leading: _Thumbnail(storage: _storage, doc: doc),
-            title: Text(doc.name, overflow: TextOverflow.ellipsis),
-            subtitle: Text(
-              '${doc.pageCount} ${doc.pageCount == 1 ? 'page' : 'pages'} · ${_formatDate(doc.createdAt)}',
-            ),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => _openDocument(doc),
-            onLongPress: () => _renameDocument(doc),
-          ),
-        );
-      },
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 720),
+        child: ListView.separated(
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
+          itemCount: visible.length,
+          separatorBuilder: (_, _) => const SizedBox(height: 8),
+          itemBuilder: (context, i) {
+            final doc = visible[i];
+            return Card(
+              child: ListTile(
+                leading: _Thumbnail(storage: _storage, doc: doc),
+                title: Text(doc.name, overflow: TextOverflow.ellipsis),
+                subtitle: Text(
+                  '${doc.pageCount} ${doc.pageCount == 1 ? 'page' : 'pages'} · ${_formatDate(doc.createdAt)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _openDocument(doc),
+                onLongPress: () => _renameDocument(doc),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 }
