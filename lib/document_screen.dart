@@ -1,14 +1,17 @@
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import 'image_tools.dart';
 import 'models.dart';
 import 'storage.dart';
 
-/// View a saved document: page images, share PDF, OCR a page, delete.
+/// View a saved document: page images, share PDF with compression options,
+/// OCR a page, rename, delete.
 class DocumentScreen extends StatefulWidget {
   final ScanDocument document;
   final ScanStorage storage;
@@ -26,6 +29,7 @@ class DocumentScreen extends StatefulWidget {
 class _DocumentScreenState extends State<DocumentScreen> {
   int _current = 0;
   bool _ocrBusy = false;
+  bool _shareBusy = false;
   late String _name;
   bool _nameChanged = false;
 
@@ -73,12 +77,98 @@ class _DocumentScreenState extends State<DocumentScreen> {
         .pageFile(widget.document.id, widget.document.pages[index]);
   }
 
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
   Future<void> _sharePdf() async {
-    final pdf = await widget.storage.pdfFile(widget.document);
+    if (_shareBusy) return;
+    final defaultPdf = await widget.storage.pdfFile(widget.document);
+    final exists = await defaultPdf.exists();
+    final currentSize = exists ? await defaultPdf.length() : null;
     if (!mounted) return;
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(pdf.path)], subject: _name, text: _name),
+
+    final chosen = await showModalBottomSheet<PdfQuality>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Share PDF',
+                style: Theme.of(sheetContext).textTheme.titleMedium,
+              ),
+              if (currentSize != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'Saved PDF size: ${_formatBytes(currentSize)}',
+                  style: Theme.of(sheetContext).textTheme.bodySmall,
+                ),
+              ],
+              const SizedBox(height: 12),
+              ListTile(
+                leading: const Icon(Icons.bolt_outlined),
+                title: Text(PdfQuality.medium.label),
+                subtitle: const Text('~200 DPI · Balanced clarity and file size'),
+                onTap: () => Navigator.pop(sheetContext, PdfQuality.medium),
+              ),
+              ListTile(
+                leading: const Icon(Icons.high_quality_outlined),
+                title: Text(PdfQuality.high.label),
+                subtitle: const Text('Sharpest print quality · Larger file'),
+                onTap: () => Navigator.pop(sheetContext, PdfQuality.high),
+              ),
+              ListTile(
+                leading: const Icon(Icons.compress),
+                title: Text(PdfQuality.low.label),
+                subtitle: const Text('~150 DPI · Smallest upload size'),
+                onTap: () => Navigator.pop(sheetContext, PdfQuality.low),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
+    if (chosen == null || !mounted) return;
+
+    setState(() => _shareBusy = true);
+    try {
+      File fileToShare = defaultPdf;
+      if (!exists || chosen != PdfQuality.medium) {
+        final pageBytes = <Uint8List>[];
+        for (var i = 0; i < widget.document.pageCount; i++) {
+          final f = await _pageFileAt(i);
+          pageBytes.add(await f.readAsBytes());
+        }
+        final pdfBytes = await compute(
+          _buildPdfWithQualityJob,
+          _PdfQualityJob(pageBytes, chosen),
+        );
+        final dir = await widget.storage.documentDir(widget.document.id);
+        fileToShare = File('${dir.path}/share_${chosen.name}.pdf');
+        await fileToShare.writeAsBytes(pdfBytes);
+      }
+      if (!mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(fileToShare.path)],
+          subject: _name,
+          text: _name,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Sharing failed: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _shareBusy = false);
+    }
   }
 
   Future<void> _extractText() async {
@@ -86,8 +176,9 @@ class _DocumentScreenState extends State<DocumentScreen> {
     try {
       final file = await _pageFileAt(_current);
       final input = InputImage.fromFilePath(file.path);
-      // Latin script covers English. TODO: add an Arabic-script recognizer
-      // option (TextRecognitionScript.arabic) with a language picker.
+      // Note: google_mlkit_text_recognition 1.0.3 supports latin, chinese,
+      // devanagari, japanese, and korean on-device (Arabic script is not yet
+      // provided by the ML Kit on-device text recognition enum).
       final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
       final result = await recognizer.processImage(input);
       await recognizer.close();
@@ -96,10 +187,10 @@ class _DocumentScreenState extends State<DocumentScreen> {
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Extracted text'),
+          title: const Text('Extracted text (Latin)'),
           content: SingleChildScrollView(
             child: SelectableText(
-              text.isEmpty ? 'No text recognized on this page.' : text,
+              text.isEmpty ? 'No Latin text recognized on this page.' : text,
             ),
           ),
           actions: [
@@ -107,6 +198,17 @@ class _DocumentScreenState extends State<DocumentScreen> {
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('Close'),
             ),
+            if (text.isNotEmpty)
+              TextButton.icon(
+                onPressed: () async {
+                  Navigator.pop(dialogContext);
+                  await SharePlus.instance.share(
+                    ShareParams(text: text, subject: _name),
+                  );
+                },
+                icon: const Icon(Icons.share_outlined),
+                label: const Text('Share'),
+              ),
             if (text.isNotEmpty)
               FilledButton.icon(
                 onPressed: () async {
@@ -174,8 +276,14 @@ class _DocumentScreenState extends State<DocumentScreen> {
             tooltip: 'Rename',
           ),
           IconButton(
-            onPressed: _sharePdf,
-            icon: const Icon(Icons.share_outlined),
+            onPressed: _shareBusy ? null : _sharePdf,
+            icon: _shareBusy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.share_outlined),
             tooltip: 'Share PDF',
           ),
           IconButton(
@@ -227,4 +335,15 @@ class _DocumentScreenState extends State<DocumentScreen> {
       ),
     );
   }
+}
+
+class _PdfQualityJob {
+  final List<Uint8List> pages;
+  final PdfQuality quality;
+
+  const _PdfQualityJob(this.pages, this.quality);
+}
+
+Future<Uint8List> _buildPdfWithQualityJob(_PdfQualityJob job) {
+  return PdfBuilder.buildFromBytes(job.pages, quality: job.quality);
 }

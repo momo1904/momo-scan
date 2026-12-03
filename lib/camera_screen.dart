@@ -1,8 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:camera/camera.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Camera capture screen. Returns the captured image [File] via Navigator.pop,
 /// or null if the user backs out.
@@ -14,9 +15,16 @@ class CameraScreen extends StatefulWidget {
 }
 
 class _CameraScreenState extends State<CameraScreen> {
+  // Keep chosen flash mode across multi-page captures in the same session.
+  static FlashMode _savedFlashMode = FlashMode.off;
+
   CameraController? _controller;
   bool _ready = false;
   bool _busy = false;
+  bool _flashSupported = true;
+  FlashMode _flashMode = _savedFlashMode;
+  Offset? _focusRingPosition;
+  Timer? _focusTimer;
   String? _error;
 
   @override
@@ -38,9 +46,20 @@ class _CameraScreenState extends State<CameraScreen> {
         enableAudio: false,
       );
       await controller.initialize();
-      if (!mounted) return;
+      var flashOk = true;
+      try {
+        await controller.setFlashMode(_flashMode);
+      } on CameraException {
+        flashOk = false;
+        _flashMode = FlashMode.off;
+      }
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
       setState(() {
         _controller = controller;
+        _flashSupported = flashOk;
         _ready = true;
       });
     } catch (e) {
@@ -51,8 +70,62 @@ class _CameraScreenState extends State<CameraScreen> {
 
   @override
   void dispose() {
+    _focusTimer?.cancel();
     _controller?.dispose();
     super.dispose();
+  }
+
+  Future<void> _cycleFlash() async {
+    final controller = _controller;
+    if (controller == null || !_flashSupported || _busy) return;
+
+    const order = [
+      FlashMode.off,
+      FlashMode.auto,
+      FlashMode.always,
+      FlashMode.torch,
+    ];
+    final next = order[(order.indexOf(_flashMode) + 1) % order.length];
+    try {
+      await controller.setFlashMode(next);
+      _savedFlashMode = next;
+      if (!mounted) return;
+      setState(() => _flashMode = next);
+    } on CameraException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Flash unavailable: ${e.description ?? e.code}')),
+      );
+    }
+  }
+
+  Future<void> _onPreviewTap(
+    TapDownDetails details,
+    BuildContext previewContext,
+  ) async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized || _busy) return;
+    final box = previewContext.findRenderObject() as RenderBox?;
+    if (box == null || box.size.width <= 0 || box.size.height <= 0) return;
+
+    final local = details.localPosition;
+    final normalized = Offset(
+      (local.dx / box.size.width).clamp(0.0, 1.0),
+      (local.dy / box.size.height).clamp(0.0, 1.0),
+    );
+
+    _focusTimer?.cancel();
+    setState(() => _focusRingPosition = local);
+    _focusTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) setState(() => _focusRingPosition = null);
+    });
+
+    try {
+      await controller.setFocusPoint(normalized);
+      await controller.setExposurePoint(normalized);
+    } on CameraException {
+      // Some devices/lenses don't support manual focus or exposure points.
+    }
   }
 
   Future<void> _capture() async {
@@ -79,10 +152,49 @@ class _CameraScreenState extends State<CameraScreen> {
     Navigator.pop(context, File(picked.path));
   }
 
+  IconData _flashIcon(FlashMode mode) {
+    switch (mode) {
+      case FlashMode.off:
+        return Icons.flash_off;
+      case FlashMode.auto:
+        return Icons.flash_auto;
+      case FlashMode.always:
+        return Icons.flash_on;
+      case FlashMode.torch:
+        return Icons.flashlight_on;
+    }
+  }
+
+  String _flashLabel(FlashMode mode) {
+    switch (mode) {
+      case FlashMode.off:
+        return 'Off';
+      case FlashMode.auto:
+        return 'Auto';
+      case FlashMode.always:
+        return 'On';
+      case FlashMode.torch:
+        return 'Torch';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Scan page')),
+      appBar: AppBar(
+        title: const Text('Scan page'),
+        actions: [
+          if (_ready && _flashSupported)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TextButton.icon(
+                onPressed: _busy ? null : _cycleFlash,
+                icon: Icon(_flashIcon(_flashMode)),
+                label: Text(_flashLabel(_flashMode)),
+              ),
+            ),
+        ],
+      ),
       body: _buildBody(),
     );
   }
@@ -115,7 +227,38 @@ class _CameraScreenState extends State<CameraScreen> {
     return Column(
       children: [
         Expanded(
-          child: Center(child: CameraPreview(_controller!)),
+          child: Center(
+            child: Builder(
+              builder: (previewContext) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (details) => _onPreviewTap(details, previewContext),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    CameraPreview(_controller!),
+                    if (_focusRingPosition != null)
+                      Positioned(
+                        left: _focusRingPosition!.dx - 28,
+                        top: _focusRingPosition!.dy - 28,
+                        child: IgnorePointer(
+                          child: Container(
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: Colors.amberAccent,
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
         SafeArea(
           child: Padding(
@@ -145,7 +288,18 @@ class _CameraScreenState extends State<CameraScreen> {
                         )
                       : const Icon(Icons.camera_alt, size: 28),
                 ),
-                const SizedBox(width: 48), // balances the gallery button
+                IconButton(
+                  onPressed: (!_flashSupported || _busy) ? null : _cycleFlash,
+                  icon: Icon(
+                    _flashSupported
+                        ? _flashIcon(_flashMode)
+                        : Icons.flash_off,
+                    size: 30,
+                  ),
+                  tooltip: _flashSupported
+                      ? 'Flash: ${_flashLabel(_flashMode)}'
+                      : 'Flash not available',
+                ),
               ],
             ),
           ),

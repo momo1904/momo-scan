@@ -4,21 +4,49 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'camera_screen.dart';
+import 'crop_screen.dart';
 import 'image_tools.dart';
 
-/// One page being edited: raw bytes plus the currently selected filter.
+/// Non-destructive state for one page being edited.
+///
+/// [originalBytes] and [previewBaseBytes] are never overwritten by filters,
+/// rotations, or crops — every render runs cleanly from those source buffers.
 class _WorkingPage {
-  Uint8List bytes;
-  PageFilter filter = PageFilter.original;
+  final Uint8List originalBytes;
+  final Uint8List previewBaseBytes;
+  final int previewWidth;
+  final int previewHeight;
 
-  _WorkingPage(this.bytes);
+  int quarterTurns;
+  CropQuad cropQuad;
+  PageFilter filter;
+  Uint8List renderedPreviewBytes;
+  bool autoCropped;
+
+  _WorkingPage({
+    required this.originalBytes,
+    required this.previewBaseBytes,
+    required this.previewWidth,
+    required this.previewHeight,
+    required this.renderedPreviewBytes,
+    this.quarterTurns = 0,
+    this.cropQuad = CropQuad.full,
+    this.filter = PageFilter.blackAndWhite,
+    this.autoCropped = false,
+  });
+
+  int get orientedPreviewWidth =>
+      quarterTurns.isOdd ? previewHeight : previewWidth;
+
+  int get orientedPreviewHeight =>
+      quarterTurns.isOdd ? previewWidth : previewHeight;
 }
 
 /// Edit screen for a document being scanned.
 ///
-/// Shows the current page, lets the user rotate it and apply filters,
-/// add more pages, and finish. On finish it pops with the list of
-/// processed page images (JPEG bytes) ready to be saved as a document.
+/// Shows the current page, auto-crops and applies adaptive B&W on import while
+/// preserving the original bytes, lets the user adjust crop corners, rotate,
+/// switch filters non-destructively, add/reorder/delete pages, and export.
 class EditScreen extends StatefulWidget {
   final File firstPage;
 
@@ -32,6 +60,7 @@ class _EditScreenState extends State<EditScreen> {
   final List<_WorkingPage> _pages = [];
   int _current = 0;
   bool _busy = false;
+  String? _statusText;
 
   @override
   void initState() {
@@ -40,9 +69,29 @@ class _EditScreenState extends State<EditScreen> {
   }
 
   Future<void> _loadFirst() async {
-    final bytes = await widget.firstPage.readAsBytes();
+    final raw = await widget.firstPage.readAsBytes();
+    final page = await _importRawPage(raw);
     if (!mounted) return;
-    setState(() => _pages.add(_WorkingPage(bytes)));
+    if (page == null) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() => _pages.add(page));
+  }
+
+  Future<_WorkingPage?> _importRawPage(Uint8List rawBytes) async {
+    final result = await compute(_prepareAndRenderJob, rawBytes);
+    if (result == null) return null;
+    return _WorkingPage(
+      originalBytes: result.originalBytes,
+      previewBaseBytes: result.previewBytes,
+      previewWidth: result.previewWidth,
+      previewHeight: result.previewHeight,
+      cropQuad: result.initialQuad,
+      filter: PageFilter.blackAndWhite,
+      renderedPreviewBytes: result.renderedPreviewBytes,
+      autoCropped: !result.initialQuad.isFull,
+    );
   }
 
   _WorkingPage get _page => _pages[_current];
@@ -57,28 +106,88 @@ class _EditScreenState extends State<EditScreen> {
     });
   }
 
-  Future<void> _applyFilter(PageFilter filter) async {
+  Future<void> _rerenderPreview(_WorkingPage page) async {
     setState(() => _busy = true);
-    // Image processing can be slow; run it off the UI thread.
-    final processed = await compute(
-      _filterJob,
-      _FilterJob(_page.bytes, filter),
+    final rendered = await compute(
+      _renderPageJob,
+      _RenderJob(
+        sourceBytes: page.previewBaseBytes,
+        quarterTurns: page.quarterTurns,
+        quad: page.cropQuad,
+        filter: page.filter,
+        jpegQuality: 85,
+      ),
     );
     if (!mounted) return;
     setState(() {
-      if (processed != null) _page.bytes = processed;
-      _page.filter = filter;
+      if (rendered != null) {
+        page.renderedPreviewBytes = rendered;
+      }
       _busy = false;
     });
   }
 
+  Future<void> _applyFilter(PageFilter filter) async {
+    if (_busy || _pages.isEmpty) return;
+    final page = _page;
+    page.filter = filter;
+    await _rerenderPreview(page);
+  }
+
   Future<void> _rotate() async {
+    if (_busy || _pages.isEmpty) return;
+    final page = _page;
+    page.quarterTurns = (page.quarterTurns + 1) % 4;
+    page.cropQuad = page.cropQuad.rotated90CW();
+    await _rerenderPreview(page);
+  }
+
+  Future<void> _openCrop() async {
+    if (_busy || _pages.isEmpty) return;
+    final page = _page;
     setState(() => _busy = true);
-    final processed = await compute(_rotateJob, _page.bytes);
+    // Show the uncropped, oriented preview image in the crop editor so corners
+    // match the exact image area.
+    final baseForCrop = page.quarterTurns == 0
+        ? page.previewBaseBytes
+        : (await compute(
+              _renderPageJob,
+              _RenderJob(
+                sourceBytes: page.previewBaseBytes,
+                quarterTurns: page.quarterTurns,
+                quad: CropQuad.full,
+                filter: PageFilter.original,
+                jpegQuality: 86,
+              ),
+            )) ??
+            page.previewBaseBytes;
     if (!mounted) return;
+    setState(() => _busy = false);
+
+    final newQuad = await Navigator.push<CropQuad>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CropScreen(
+          imageBytes: baseForCrop,
+          imageWidth: page.orientedPreviewWidth,
+          imageHeight: page.orientedPreviewHeight,
+          initialQuad: page.cropQuad,
+        ),
+      ),
+    );
+    if (newQuad == null || !mounted) return;
+    page.cropQuad = newQuad;
+    page.autoCropped = false;
+    await _rerenderPreview(page);
+  }
+
+  void _deletePage() {
+    if (_busy || _pages.length <= 1) return;
     setState(() {
-      if (processed != null) _page.bytes = processed;
-      _busy = false;
+      _pages.removeAt(_current);
+      if (_current >= _pages.length) {
+        _current = _pages.length - 1;
+      }
     });
   }
 
@@ -88,16 +197,57 @@ class _EditScreenState extends State<EditScreen> {
       MaterialPageRoute(builder: (_) => const CameraScreen()),
     );
     if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
+    setState(() {
+      _busy = true;
+      _statusText = 'Processing page…';
+    });
+    final raw = await file.readAsBytes();
+    final page = await _importRawPage(raw);
     if (!mounted) return;
     setState(() {
-      _pages.add(_WorkingPage(bytes));
-      _current = _pages.length - 1;
+      _busy = false;
+      _statusText = null;
+      if (page != null) {
+        _pages.add(page);
+        _current = _pages.length - 1;
+      }
     });
   }
 
-  void _done() {
-    Navigator.pop(context, _pages.map((p) => p.bytes).toList());
+  Future<void> _done() async {
+    if (_busy || _pages.isEmpty) return;
+    setState(() {
+      _busy = true;
+      _statusText = 'Exporting ${_pages.length} ${_pages.length == 1 ? 'page' : 'pages'}…';
+    });
+    try {
+      final outputs = <Uint8List>[];
+      for (final page in _pages) {
+        final fullRes = await compute(
+          _renderPageJob,
+          _RenderJob(
+            sourceBytes: page.originalBytes,
+            quarterTurns: page.quarterTurns,
+            quad: page.cropQuad,
+            filter: page.filter,
+            maxDimension: 2200,
+            jpegQuality: 90,
+          ),
+        );
+        outputs.add(fullRes ?? page.renderedPreviewBytes);
+      }
+      if (!mounted) return;
+      Navigator.pop(context, outputs);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusText = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Export failed: $e')),
+      );
+    }
   }
 
   @override
@@ -125,10 +275,21 @@ class _EditScreenState extends State<EditScreen> {
             tooltip: 'Move page later',
           ),
           IconButton(
+            onPressed: _busy || _pages.isEmpty ? null : _openCrop,
+            icon: const Icon(Icons.crop),
+            tooltip: 'Crop & straighten',
+          ),
+          IconButton(
             onPressed: _busy || _pages.isEmpty ? null : _rotate,
             icon: const Icon(Icons.rotate_right),
             tooltip: 'Rotate',
           ),
+          if (_pages.length > 1)
+            IconButton(
+              onPressed: _busy ? null : _deletePage,
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Remove page',
+            ),
         ],
       ),
       body: _pages.isEmpty
@@ -139,10 +300,38 @@ class _EditScreenState extends State<EditScreen> {
                   child: Container(
                     color: Colors.black12,
                     padding: const EdgeInsets.all(12),
-                    child: Center(
-                      child: _busy
-                          ? const CircularProgressIndicator()
-                          : Image.memory(_page.bytes, fit: BoxFit.contain),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        Center(
+                          child: _busy
+                              ? Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const CircularProgressIndicator(),
+                                    if (_statusText != null) ...[
+                                      const SizedBox(height: 12),
+                                      Text(_statusText!),
+                                    ],
+                                  ],
+                                )
+                              : InteractiveViewer(
+                                  child: Image.memory(
+                                    _page.renderedPreviewBytes,
+                                    fit: BoxFit.contain,
+                                  ),
+                                ),
+                        ),
+                        if (!_busy && _page.autoCropped)
+                          Positioned(
+                            top: 4,
+                            child: ActionChip(
+                              avatar: const Icon(Icons.crop, size: 16),
+                              label: const Text('Auto-cropped · Tap to adjust'),
+                              onPressed: _openCrop,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
@@ -158,7 +347,7 @@ class _EditScreenState extends State<EditScreen> {
                       itemCount: _pages.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 8),
                       itemBuilder: (context, i) => GestureDetector(
-                        onTap: () => setState(() => _current = i),
+                        onTap: _busy ? null : () => setState(() => _current = i),
                         child: Container(
                           decoration: BoxDecoration(
                             border: Border.all(
@@ -169,7 +358,7 @@ class _EditScreenState extends State<EditScreen> {
                             ),
                           ),
                           child: Image.memory(
-                            _pages[i].bytes,
+                            _pages[i].renderedPreviewBytes,
                             width: 44,
                             height: 56,
                             fit: BoxFit.cover,
@@ -236,13 +425,69 @@ class _EditScreenState extends State<EditScreen> {
   }
 }
 
-class _FilterJob {
-  final Uint8List bytes;
-  final PageFilter filter;
-  const _FilterJob(this.bytes, this.filter);
+class _PreparedResult {
+  final Uint8List originalBytes;
+  final Uint8List previewBytes;
+  final int previewWidth;
+  final int previewHeight;
+  final CropQuad initialQuad;
+  final Uint8List renderedPreviewBytes;
+
+  const _PreparedResult({
+    required this.originalBytes,
+    required this.previewBytes,
+    required this.previewWidth,
+    required this.previewHeight,
+    required this.initialQuad,
+    required this.renderedPreviewBytes,
+  });
 }
 
-Uint8List? _filterJob(_FilterJob job) =>
-    ImageTools.applyFilter(job.bytes, job.filter);
+_PreparedResult? _prepareAndRenderJob(Uint8List rawBytes) {
+  final prepared = ImageTools.preparePage(rawBytes);
+  if (prepared == null) return null;
+  final initialQuad = prepared.detectedQuad ?? CropQuad.full;
+  final rendered = ImageTools.renderPage(
+    prepared.previewBytes,
+    quad: initialQuad,
+    filter: PageFilter.blackAndWhite,
+    jpegQuality: 85,
+  );
+  return _PreparedResult(
+    originalBytes: prepared.originalBytes,
+    previewBytes: prepared.previewBytes,
+    previewWidth: prepared.previewWidth,
+    previewHeight: prepared.previewHeight,
+    initialQuad: initialQuad,
+    renderedPreviewBytes: rendered ?? prepared.previewBytes,
+  );
+}
 
-Uint8List? _rotateJob(Uint8List bytes) => ImageTools.rotate90(bytes);
+class _RenderJob {
+  final Uint8List sourceBytes;
+  final int quarterTurns;
+  final CropQuad quad;
+  final PageFilter filter;
+  final int? maxDimension;
+  final int jpegQuality;
+
+  const _RenderJob({
+    required this.sourceBytes,
+    required this.quarterTurns,
+    required this.quad,
+    required this.filter,
+    this.maxDimension,
+    required this.jpegQuality,
+  });
+}
+
+Uint8List? _renderPageJob(_RenderJob job) {
+  return ImageTools.renderPage(
+    job.sourceBytes,
+    quarterTurns: job.quarterTurns,
+    quad: job.quad,
+    filter: job.filter,
+    maxDimension: job.maxDimension,
+    jpegQuality: job.jpegQuality,
+  );
+}

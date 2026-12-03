@@ -1,6 +1,6 @@
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'camera_screen.dart';
@@ -21,6 +21,8 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final ScanStorage _storage = ScanStorage();
   List<ScanDocument> _docs = [];
+  String _query = '';
+  bool _searching = false;
   bool _loading = true;
   bool _saving = false;
 
@@ -114,16 +116,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final dir = await _storage.documentDir(id);
 
     final pageNames = <String>[];
-    final pageFiles = <File>[];
     for (var i = 0; i < pages.length; i++) {
       final fileName = 'page_${(i + 1).toString().padLeft(3, '0')}.jpg';
       final file = File('${dir.path}/$fileName');
       await file.writeAsBytes(pages[i]);
       pageNames.add(fileName);
-      pageFiles.add(file);
     }
 
-    final pdfBytes = await PdfBuilder.build(pageFiles);
+    final pdfBytes = await compute(_buildDefaultPdfJob, pages);
     const pdfName = 'document.pdf';
     await File('${dir.path}/$pdfName').writeAsBytes(pdfBytes);
 
@@ -180,10 +180,40 @@ class _HomeScreenState extends State<HomeScreen> {
   String _formatDate(DateTime d) =>
       '${d.year}-${_two(d.month)}-${_two(d.day)}  ${_two(d.hour)}:${_two(d.minute)}';
 
+  List<ScanDocument> get _filteredDocs {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return _docs;
+    return _docs.where((d) => d.name.toLowerCase().contains(q)).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('MomoScan')),
+      appBar: AppBar(
+        title: _searching
+            ? TextField(
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Search documents…',
+                  border: InputBorder.none,
+                ),
+                onChanged: (val) => setState(() => _query = val),
+              )
+            : const Text('MomoScan'),
+        actions: [
+          if (_docs.isNotEmpty)
+            IconButton(
+              onPressed: () {
+                setState(() {
+                  _searching = !_searching;
+                  if (!_searching) _query = '';
+                });
+              },
+              icon: Icon(_searching ? Icons.close : Icons.search),
+              tooltip: _searching ? 'Close search' : 'Search documents',
+            ),
+        ],
+      ),
       body: Column(
         children: [
           Expanded(child: _buildBody()),
@@ -241,12 +271,18 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
+
+    final visible = _filteredDocs;
+    if (visible.isEmpty) {
+      return const Center(child: Text('No matching documents.'));
+    }
+
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
-      itemCount: _docs.length,
+      itemCount: visible.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, i) {
-        final doc = _docs[i];
+        final doc = visible[i];
         return Card(
           child: ListTile(
             leading: _Thumbnail(storage: _storage, doc: doc),
@@ -294,4 +330,8 @@ class _Thumbnail extends StatelessWidget {
       },
     );
   }
+}
+
+Future<Uint8List> _buildDefaultPdfJob(List<Uint8List> pages) {
+  return PdfBuilder.buildFromBytes(pages, quality: PdfQuality.medium);
 }
